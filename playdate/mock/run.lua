@@ -1,18 +1,14 @@
--- Headless run of the Playdate front-end against the mock API.
--- Verifies the 3x blit is pixel-exact against the core's 1-bit buffer and
--- refreshes media/playdate.png from a real frame.
+-- Verify the Playdate input, tick cadence and 3x buffer. Run from playdate/.
 package.path = "mock/?.lua;" .. package.path
 local pd = require("playdate")
 playdate = pd.playdate
 
--- same file layout the pdx gets: main.lua beside core.lua and data.lua
-local DIRS = { "../core/", "./" }
 import = function(name)
-  for _, d in ipairs(DIRS) do
-    local f = io.open(d .. name .. ".lua")
-    if f then f:close(); return dofile(d .. name .. ".lua") end
+  if name == "CoreLibs/crank" then
+    playdate.getCrankTicks = pd.getCrankTicks
+    return
   end
-  error("cannot find " .. name .. ".lua")
+  return dofile("../core/" .. name .. ".lua")
 end
 
 dofile("main.lua")
@@ -28,44 +24,40 @@ local function check_blit(tag)
     local base = S.PLOT + y * 12
     for x = 0, 95 do
       local set = (ram[base + (x >> 3)] & (0x80 >> (x & 7))) ~= 0
-      for dy = 0, 2 do
-        for dx = 0, 2 do
-          local screen = pd.pixel(OX + x * 3 + dx, OY + y * 3 + dy)
+      for dy = 0, SCALE - 1 do
+        for dx = 0, SCALE - 1 do
+          local screen = pd.pixel(OX + x * SCALE + dx, OY + y * SCALE + dy)
           if (screen == 1) ~= set then bad = bad + 1 end
         end
       end
     end
   end
   assert(bad == 0, ("%s: %d mismatched screen pixels"):format(tag, bad))
-  return true
 end
 
-local function write_png(path)
-  local f = io.open("/tmp/pd_frame.ppm", "wb")
-  f:write(("P6\n%d %d\n255\n"):format(pd.W, pd.H))
-  for y = 0, pd.H - 1 do
-    for x = 0, pd.W - 1 do
-      local v = pd.pixel(x, y) == 1 and 30 or 235
-      f:write(string.char(v, v, v))
-    end
-  end
-  f:close()
-  os.execute(("python3 -c \"from PIL import Image;Image.open('/tmp/pd_frame.ppm').save('%s')\""):format(path))
-end
-
--- menu frame
 playdate.update()
 check_blit("menu")
-write_png("/tmp/playdate_menu.png")
 
--- start a match
+local function update()
+  playdate.update()
+  pd.after_frame()
+end
+
+assert(pd.rate == 30, "expected 30 Playdate updates per second")
+pd.tap("up")
+update()
 pd.tap("A")
-for _ = 1, 3 do playdate.update(); pd.after_frame() end   -- paint the serve
+update()
+assert(ram[V.aipause] == 0xFB, "Up did not select AI level 4")
+update()
+assert(ram[V.bally] == 35, "first update should finish the three serve copies")
+update()
+assert(ram[V.bally] == 36, "second update should reach the rally")
 
 -- input mapping: the d-pad drives player one
 do
   local function hold(name, frames)
-    for _ = 1, frames do pd.press(name); playdate.update(); pd.after_frame() end
+    for _ = 1, frames do pd.press(name); update() end
     pd.release(name)
   end
   local x0 = ram[V.p1x]
@@ -78,20 +70,20 @@ do
   assert((ram[V.jump1] or 0) > 0, "up did not jump")
   print("input: d-pad maps to player one")
 end
-local t0 = os.clock()
-local frames = 0
-for i = 1, 600 do
-  playdate.update()
-  pd.after_frame()
-  frames = frames + 1
-  if i == 5 then check_blit("play frame 5") end
+for i = 1, 300 do
   if i == 40 then pd.press("right") end
   if i == 52 then pd.release("right") end
-  if i == 300 then write_png("../media/playdate.png"); check_blit("play frame 300") end
-  if S.over then break end
+  update()
+  if i == 5 or i == 300 then check_blit("play frame " .. i) end
 end
-local dt = os.clock() - t0
-print(("ran %d frames in %.2fs (%.0f fps incl. mock canvas writes)"):format(frames, dt, frames / dt))
-print(("state ok: ball=(%d,%d) p1=(%d,%d) score=%d aigame=%d aipause=0x%02X"):format(
-  ram[V.ballx], ram[V.bally], ram[V.p1x], ram[V.p1y], ram[V.score], ram[V.aigame], ram[V.aipause]))
-print("blit verification: exact at 3x")
+
+S.start(3)
+for _ = 1, 2 do update() end
+ram[V.ballx], ram[V.bally], ram[V.ballcury] = 86, 40, 40
+for _ = 1, 30 do update() end
+assert(S.waiting and S.score() == 4, "expected a goal and serve wait")
+check_blit("after goal")
+pd.tap("A")
+update()
+assert(not S.waiting and S.score() == 4, "A did not continue the same match")
+print("Playdate input, tick cadence, goal wait and 3x blit verified")

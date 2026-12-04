@@ -1,17 +1,18 @@
 -- Headless checks over the core. Run: lua test.lua
 package.path = "core/?.lua;" .. package.path
 local S = require("core")
-local data = require("data")
 
 local ram = S.ram()
+local initial = {}
+for addr, byte in pairs(ram) do initial[addr] = byte end
 local V, PLOT = S.V, S.PLOT
 local function g(k) return ram[V[k]] or 0 end
 
 -- zeroed RAM with the sprite data loaded, then a new match with the serve painted
-local function fresh()
+local function fresh(level)
   for k in pairs(ram) do ram[k] = nil end
-  for i = 1, #data.data do ram[data.base + i - 1] = data.data:byte(i) end
-  S.start()
+  for addr, byte in pairs(initial) do ram[addr] = byte end
+  S.start(level)
   for _ = 1, 3 do S.frame({}) end
 end
 
@@ -76,13 +77,11 @@ check("ball stays inside the playfield", by_lo >= 9 and by_hi <= 55, by_lo .. ".
 check("ball bounces", flips >= 1, "direction changes " .. flips)
 
 -- 4. an AI match plays out: points land and a winner appears
-fresh()
-ram[V.aigame] = 1
-ram[V.aipause] = ram[0xA4DA + 5 + 2]            -- AI level 3
+fresh(3)
 local goals, p2lo, p2hi, last = 0, 200, 0, g("score")
 for f = 1, 20000 do
   -- player one patrols so the ball keeps coming back
-  S.frame({ ((f % 72) < 36) and { 0xFE, 2 } or { 0xFE, 1 } })
+  S.frame({ ((f % 72) < 36) and { 0xFE, 2 } or { 0xFE, 1 } }, true)
   p2lo = math.min(p2lo, g("p2y")); p2hi = math.max(p2hi, g("p2y"))
   if g("score") ~= last then goals = goals + 1; last = g("score") end
   if S.over then break end
@@ -150,9 +149,49 @@ do
         (seen[0xAB] and "AB " or "") .. (seen[0x55] and "55 " or ""))
 end
 
+-- Release at the wall preserves the pending move until an opposite input.
+fresh()
+for _ = 1, 12 do S.frame({ { 0xFE, 1 } }) end
+S.frame()
+check("wall keeps pending left input", g("p1x") == 8 and g("p1xv") == 255)
+S.frame({ { 0xFE, 2 } })
+S.frame()
+check("opposite input releases wall contact", g("p1x") == 9)
+
+-- The two early serve copies show the nets and then solid bars.
+S.start()
+check("serve begins with a clear display", row_blank(0) and row_blank(50))
+S.frame()
+check("nets before bars or players", row_blank(0) and not row_blank(50))
+S.frame()
+check("solid bars before score ticks", row_solid(3) and row_blank(35))
+S.frame()
+check("full kickoff on the next copy", not row_solid(3) and not row_blank(35))
+
+-- Confirm is polled after all seven slide copies and starts a new serve.
+fresh()
+ram[V.ballx], ram[V.bally], ram[V.ballcury] = 86, 40, 40
+S.tick()
+local slide_y = g("bally")
+for _ = 1, 7 do S.tick() end
+check("goal slide holds a copy for eight clock ticks", g("bally") == slide_y)
+S.tick()
+check("ball advances on the next goal copy", g("bally") ~= slide_y)
+for _ = 1, 40 do S.tick() end
+check("score is unchanged through the seventh copy", g("score") == 5 and not S.waiting)
+S.tick()
+check("goal waits for a serve with the point scored", g("score") == 4 and S.waiting)
+local wait_y = g("bally")
+for _ = 1, 60 do S.tick({ { 0xFE, 2 } }) end
+check("the scored goal stays on screen", S.waiting and g("bally") == wait_y and g("score") == 4)
+S.tick(nil, true)
+check("confirm clears for a new serve", not S.waiting and row_blank(0) and row_blank(50))
+for _ = 1, 3 do S.tick() end
+check("serve keeps the new score", g("score") == 4 and g("ballx") == 48 and g("bally") == 35)
+
 -- 6. replay a trace recorded from the original TI binary, field for field
 do
-  local path = io.open("test/trace.csv") and "test/trace.csv" or "trace.csv"
+  local path = "test/trace.csv"
   local COLS = { "ballx", "bally", "ballxv", "ballyv", "balljump", "p1x", "p1y",
                  "p2x", "p2y", "p2xv", "p2yv", "timer1", "timer2", "playflag",
                  "score", "pointsscored" }
@@ -185,7 +224,7 @@ do
   fresh()
   local first_bad, goals, last_score = nil, 0, g("score")
   for f = 4, maxf do
-    S.frame(keys_at(f))
+    S.frame(keys_at(f), true)
     if g("score") ~= last_score then
       goals = goals + 1
       last_score = g("score")
@@ -200,7 +239,7 @@ do
     if first_bad then break end
   end
   check("matches the original binary", first_bad == nil, first_bad)
-  print(("      %d frames, %d goals, every field identical"):format(maxf - 3, goals))
+  if not first_bad then print(("      %d frames, %d goals, every field identical"):format(maxf - 3, goals)) end
 end
 
 print(fails == 0 and "all checks passed" or (fails .. " failed"))

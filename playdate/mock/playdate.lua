@@ -10,7 +10,6 @@ for i = 0, W * H - 1 do px[i] = 0 end
 
 local color = 0                                  -- 0 black, 1 white
 local buttons = {}
-local crank = 0
 
 local gfx = {}
 gfx.kColorBlack, gfx.kColorWhite, gfx.kColorClear = 0, 1, 2
@@ -37,9 +36,9 @@ playdate.kButtonLeft, playdate.kButtonRight = "left", "right"
 playdate.kButtonUp, playdate.kButtonDown = "up", "down"
 playdate.kButtonA, playdate.kButtonB = "A", "B"
 playdate.display = { setRefreshRate = function(r) M.rate = r end }
-function playdate.buttonIsPressed(name) return buttons[name] == true end
+function playdate.buttonIsPressed(name) return buttons[name] ~= nil end
 function playdate.buttonJustPressed(name) return buttons[name] == "edge" end
-function playdate.getCrankTicks(detents) return M.crank_ticks or 0 end
+function M.getCrankTicks() return M.crank_ticks or 0 end
 
 -- harness-facing bits
 M.playdate = playdate

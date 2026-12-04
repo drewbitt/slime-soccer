@@ -11,9 +11,11 @@ cd "$(dirname "$0")"
 rm -rf .build
 mkdir -p .build
 cp main.lua pdxinfo .build/
-cp ../core/core.lua ../core/data.lua .build/
+cp ../core/core.lua .build/
 
 "$PLAYDATE_SDK_PATH/bin/pdc" .build SlimeSoccer.pdx
 echo "built SlimeSoccer.pdx"
 
-command -v lua >/dev/null && lua mock/run.lua || true
+if command -v lua >/dev/null; then
+  lua mock/run.lua
+fi

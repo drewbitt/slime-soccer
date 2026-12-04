@@ -4,19 +4,41 @@
 -- 96x64 1-bit screen is plotSScreen at $9340. Collisions are pixel tests against
 -- that buffer, exactly as on the calculator.
 --
--- Lua 5.4: `&`, `>>`, `~` are integer ops, so 8-bit wrap is explicit and exact.
+-- Integer bit operations keep the Z80 byte wrap explicit.
 
-local M = {}
-
-local scored = 0                  -- which side scored the goal being animated
+local M = { HZ = 90 }
 
 local PLOT = 0x9340            -- plotSScreen, 12 bytes per row, 96x64
 local VARS = 0x9872            -- appBackUpScreen, where the game keeps everything
 local ram = {}
+local scored, serve_step, goal_tick, goal_delay = 0, 0, 0, 0
+
+-- Bytes from Slime.8xp at their linked addresses. The pace lookups cross tables.
+local data = table.concat({
+  "\164\14\246\205\40\164\14\255\62\47\60\9\56\252\237\66",
+  "\239\4\69\201\83\108\105\109\101\32\83\111\99\99\101\114",
+  "\0\98\121\32\66\32\83\109\105\116\104\0\50\110\100\45",
+  "\50\32\80\108\97\121\101\114\32\83\116\97\114\116\0\65",
+  "\108\112\104\97\45\65\73\32\83\116\97\114\116\0\77\111",
+  "\100\101\45\81\117\105\116\0\82\105\103\104\116\32\87\105",
+  "\110\115\33\0\76\101\102\116\32\87\105\110\115\33\0\83",
+  "\101\116\32\65\73\32\83\112\101\101\100\0\6\12\51\89",
+  "\121\252\255\4\128\128\192\192\6\12\51\102\103\207\255\15",
+  "\255\170\213\170\213\170\213\170\213\170\213\170\213\170\213\15",
+  "\255\171\85\171\85\171\85\171\85\171\85\171\85\171\85\3",
+  "\112\112\112\4\96\208\240\96\240\252\255\223\221\171\85\85",
+  "\93\187\251\255"
+})
+for i = 1, #data do ram[0xA420 + i - 1] = data:byte(i) end
 
 local function r(a) return ram[a] or 0 end
 local function w(a, v) ram[a] = v & 0xFF end
-local function s8(v) v = v & 0xFF; return v >= 0x80 and v - 0x100 or v end
+local function s8(v)
+  v = v & 0xFF
+  return v >= 0x80 and v - 0x100 or v
+end
+
+local function rrc(v) return (v >> 1) | ((v & 1) << 7) end
 
 -- Variable map, straight from the #defines at the top of slime.asm.
 local V = {
@@ -40,33 +62,22 @@ local SPR = {
 }
 local XPAUSE = 0xA4DA
 
--- Sean McLaughlin's sprite routines, clipping removed by the original author.
--- x is not bounds-checked: writes past the buffer land in the neighbouring
--- bytes of RAM, which is why the port keeps a real address space.
-local function row_addr(x, y)
-  local sx = x & 0xFF
-  if sx >= 0x80 then sx = sx - 0x100 end
-  local byte = sx < 0 and ((sx >> 3) - 1) or (sx >> 3)
-  return PLOT + y * 12 + byte
-end
-
+-- The calculator's unclipped sprite routines wrap y*4 to a byte and
+-- sign-extend x/8 before indexing the buffer. Later rows advance by 12 bytes.
 local function blit(addr, x, y, or_mode)
-  local k = x & 7
-  for i = 0, r(addr) - 1 do
-    local d = r(addr + 1 + i)
-    local p = row_addr(x, y + i)
-    if k == 0 then
-      if or_mode then w(p, r(p) | d) else w(p, r(p) & (~d & 0xFF)) end
-    elseif or_mode then
-      w(p,     r(p)     | (d >> k))
-      w(p + 1, r(p + 1) | ((d << (8 - k)) & 0xFF))
-    else
-      -- the AND version shifts with SLL (undocumented), so the bits it feeds in
-      -- are 1s: byte 0 keeps its high k bits, byte 1 keeps its low 8-k
-      local n, nd = 8 - k, (~d) & 0xFF
-      w(p,     r(p)     & ((((0xFF << n) & 0xFF) | (nd >> k)) & 0xFF))
-      w(p + 1, r(p + 1) & ((((nd << n) & 0xFF) | ((1 << n) - 1)) & 0xFF))
+  local shift = x & 7
+  local p = PLOT + (y & 63) * 12 + s8(x) // 8
+  for i = 1, r(addr) do
+    local bits = r(addr + i)
+    local first = bits >> shift
+    if or_mode then w(p, r(p) | first)
+    else w(p, r(p) & ~first) end
+    if shift ~= 0 then
+      local second = bits << (8 - shift)
+      if or_mode then w(p + 1, r(p + 1) | second)
+      else w(p + 1, r(p + 1) & ~second) end
     end
+    p = p + 12
   end
 end
 
@@ -79,36 +90,24 @@ end
 
 local function clrgrphbuf() fill(PLOT, 768, 0x00) end
 
--- drawtop has no ret: it runs on into drawbottom, so one call paints both bars.
-local function drawtop()
-  w(PLOT, 0xFF); w(PLOT + 1, 0xFF); fill(PLOT + 1, 107, 0xFF)
-  w(PLOT + 660, 0xFF); w(PLOT + 661, 0xFF); fill(PLOT + 661, 107, 0xFF)
+local function draw_bars()
+  fill(PLOT, 108, 0xFF)
+  fill(PLOT + 660, 108, 0xFF)
 end
 
 local function drawnet()
-  sprite_or(0, 40, SPR.leftgoal)                -- ld DE,40   -> x=0,  y=40
-  sprite_or(0x58, 0x28, SPR.rightgoal)          -- ld DE,$5828 -> x=88, y=40
+  sprite_or(0, 40, SPR.leftgoal)
+  sprite_or(88, 40, SPR.rightgoal)
 end
 
--- Score is one byte that walks down from 5. Each goal punches a 3x3 hole in the
--- top bar, so the bar doubles as the scoreboard.
 local function drawscore()
-  drawtop()
   local score = r(V.score)
-  for b = score, 1, -1 do
-    local d = (((b - score) & 0xFF) * 5 + 91) & 0xFF
-    sprite_and(d, 3, SPR.score)
-  end
-  for b = score, 9 do
-    local d = (((b - score) & 0xFF) * 5) & 0xFF
-    sprite_and(d, 3, SPR.score)
-  end
+  for i = 0, score - 1 do sprite_and(91 - i * 5, 3, SPR.score) end
+  for i = 0, 9 - score do sprite_and(i * 5, 3, SPR.score) end
 end
 
--- MirageOS pixeltest: returns whether the pixel is set. Out-of-range reads, which
--- the original allows to fall into neighbouring RAM, are treated as clear.
 local function pixeltest(x, y)
-  if x < 0 or y < 0 or x > 95 or y > 63 then return false end
+  -- MirageOS tests a byte in RAM even when the coordinates miss the screen.
   return (r(PLOT + y * 12 + (x >> 3)) & (0x80 >> (x & 7))) ~= 0
 end
 
@@ -127,14 +126,16 @@ local function right(base) w(base + 3, 0x01) end
 -- y at +0, x at +1, yv at +2, xv at +3, jump at +16, timer at +17
 local function moveplayer(base)
   local x = (r(base + 1) + r(base + 3)) & 0xFF
-  if x ~= 7 and x ~= 79 then w(base + 1, x) end -- equality test, not a range check
-  w(base + 3, 0)
+  -- At either boundary the pending input survives into the next tick.
+  if x ~= 7 and x ~= 79 then
+    w(base + 1, x)
+    w(base + 3, 0)
+  end
   if r(base + 2) == 0 then return end
 
-  local t = r(base + 17)                        -- rr A: carry decides this frame
-  local carry = t & 1
-  w(base + 17, ((t >> 1) | ((t & 1) << 7)) & 0xFF)
-  if carry == 0 then return end
+  local t = r(base + 17)
+  w(base + 17, t >> 1)
+  if (t & 1) == 0 then return end
 
   local j = r(base + 16)
   if j >= 0x80 then j = (-j) & 0xFF end
@@ -164,20 +165,11 @@ end
 
 local function dispball() sprite_or(r(V.ballx), r(V.bally), SPR.ball) end
 
--- A player touch re-seeds the ball's horizontal cadence from xpausetable. The
--- original walks B from 9 down to 0 (it decrements before testing) and reads
--- xpausetable[B-1], or entry 0 when B is 0.
+-- The source checks offsets 9..0 against each side of the ball.
 local function testphit(base)
-  local col = r(V.ballx)
-  for d = 0, 1 do
-    local c = (col + d * 4) & 0xFF
-    for b = 9, 0, -1 do
-      if ((r(base + 1) + b) & 0xFF) == c then
-        w(V.ballxpause, r(XPAUSE + (b == 0 and 0 or b - 1)))
-        return
-      end
-    end
-  end
+  local dx = (r(V.ballx) - r(base + 1)) & 0xFF
+  if dx > 9 then dx = (dx + 4) & 0xFF end
+  if dx <= 9 then w(V.ballxpause, r(XPAUSE + math.max(0, dx - 1))) end
 end
 
 local function bounce()
@@ -203,9 +195,8 @@ local function goball()
       w(V.balljump, 1)
       bp = 1
     end
-    local carry = bp & 1
-    w(V.ballpause, ((bp >> 1) | ((bp & 1) << 7)) & 0xFF)
-    if carry == 0 then goto dballx end
+    w(V.ballpause, bp >> 1)
+    if (bp & 1) == 0 then goto dballx end
   end
 
   do
@@ -226,13 +217,14 @@ local function goball()
         w(V.ballyv, 1); w(V.balljump, 0xFE)
       else
         local by, bx = r(V.bally), r(V.ballx)
-        if by < 8 or by >= 88 then           -- net posts
-          if bx == 39 or bx == 40 then bounce() end
+        if by < 8 or by >= 88 then
+          -- The second test is SUB 39 followed by INC A, so it hits 38.
+          if bx == 38 or bx == 39 then bounce() end
         else
           -- wall bounce height borrows p2's jump counter: IX still points at p2y
           w(V.ballyv, (-s8(r(V.ballyv))) & 0xFF)
           local j = (r(V.balljump) + 1) & 0xFF
-          local ta = ((-s8(r(V.jump2))) >> 1) & 0xFF
+          local ta = s8(-r(V.jump2)) // 2
           w(V.balljump, (j + ta) & 0xFF)
         end
       end
@@ -276,12 +268,10 @@ local function goball()
       -- so the Y phase can act on a stale hit point
     end
   end
-  ::endballx::
-  do                                          -- horizontal cadence, same rr trick
+  do                                          -- horizontal cadence rotates the byte
     local xp = r(V.ballxpause)
-    local carry = xp & 1
-    w(V.ballxpause, ((xp >> 1) | ((xp & 1) << 7)) & 0xFF)
-    if carry == 0 then goto endmoveball end
+    w(V.ballxpause, rrc(xp))
+    if (xp & 1) == 0 then goto endmoveball end
     if r(V.ballside) ~= 0 then goto skipballxpause end
     w(V.ballxv, 0)
     goto endmoveball
@@ -307,11 +297,7 @@ local function goball()
   end
 end
 
--- The serve is painted over three frames, the way the original's restartgoal
--- works: the screen clears, then the net, then the kick-off state. The third
--- step is the run loop's own redraw, which changes nothing.
-local serve_step = 0
-
+-- The clear, nets, bars, and full kickoff are separate LCD copies.
 local function set_kickoff()
   for _, k in ipairs({ "ballxv", "p2yv", "p1yv", "timer1", "timer2",
                        "p1xv", "p2xv", "balljump" }) do
@@ -320,6 +306,9 @@ local function set_kickoff()
   w(V.ballyv, 1); w(V.ballpause, 1); w(V.playflag, 1)
   w(V.p1y, 49); w(V.p2y, 49); w(V.ballx, 48); w(V.ballcurx, 48)
   w(V.p1x, 16); w(V.p2x, 72); w(V.bally, 35); w(V.ballcury, 35)
+end
+
+local function draw_kickoff()
   drawscore()
   displayplayer(r(V.p1x), r(V.p1y), SPR.white)
   displayplayer(r(V.p2x), r(V.p2y), SPR.black)
@@ -327,10 +316,15 @@ local function set_kickoff()
 end
 
 local function serve_frame()
-  if serve_step == 1 then drawnet()
-  elseif serve_step == 2 then set_kickoff() end
-  serve_step = serve_step + 1
-  if serve_step > 3 then serve_step = 0 end
+  if serve_step == 1 then
+    drawnet()
+  elseif serve_step == 2 then
+    set_kickoff()
+    draw_bars()
+  else
+    draw_kickoff()
+  end
+  serve_step = (serve_step + 1) % 4
 end
 
 local function begin_serve()
@@ -338,10 +332,12 @@ local function begin_serve()
   serve_step = 1
 end
 
-function M.start()
+function M.start(ai_level)
+  w(V.aigame, ai_level and 1 or 0)
+  if ai_level then w(V.aipause, r(XPAUSE + 4 + ai_level)) end
   w(V.ballxpause, 0x7F); w(V.score, 5); w(V.pointsscored, 0)
-  scored, M.over = 0, false
-  goal_tick = 0
+  scored, goal_tick, goal_delay = 0, 0, 0
+  M.over, M.waiting = false, false
   begin_serve()
 end
 
@@ -349,9 +345,8 @@ end
 -- speed setting is a bit pattern rather than a counter.
 local function aintel()
   local ap = r(V.aipause)
-  local carry = ap & 1
-  w(V.aipause, ((ap >> 1) | ((ap & 1) << 7)) & 0xFF)
-  if carry == 0 then return end
+  w(V.aipause, rrc(ap))
+  if (ap & 1) == 0 then return end
   local base = V.p2y
   if r(V.balljump) < 4 and r(V.ballyv) == 1 and r(V.p2x) >= 48 then up(base) end
   if r(V.p2x) < r(V.ballx) then right(base)
@@ -365,39 +360,47 @@ local function directin(keys, row)
     local k = keys[i]
     if k[1] == row then hit = hit | (1 << k[2]) end
   end
-  return hit == 0 and 0xFF or ((0xFF & ~hit) & 0xFF)
+  return 0xFF & ~hit
 end
 
--- One pass of the original's run loop. `keys` holds {row, bit} pairs.
--- A goal plays out over seven frames, the way the calculator slides the ball
--- while `goal:` loops, and only then does the score change and the next serve start.
-local GOAL_TICKS = 7
-local goal_tick = 0
-
-local function settle_goal()
-  if scored == 1 then w(V.score, (r(V.score) + 1) & 0xFF)
-  elseif scored == -1 then w(V.score, (r(V.score) - 1) & 0xFF) end
-  w(V.pointsscored, (r(V.pointsscored) + 1) & 0xFF)
-  scored = 0
-  local sc = r(V.score)
-  M.over = (sc == 0 or sc == 10)          -- 0 is a left win, 10 a right win
-  if not M.over then begin_serve() end
+-- A goal displays seven ball updates, then waits for Enter/2nd.
+local function settle_goal(confirm)
+  local score = (r(V.score) + scored) & 0xFF
+  w(V.score, score)
+  w(V.pointsscored, r(V.pointsscored) + 1)
+  M.over = score == 0 or score == 10
+  if M.over then
+    draw_bars()
+  elseif confirm then
+    begin_serve()
+  else
+    M.waiting = true
+  end
 end
 
-function M.frame(keys)
-  keys = keys or {}
+-- Advance one LCD copy. Keys are held {row, bit} pairs.
+function M.frame(keys, confirm)
+  if M.over then return end
   if serve_step > 0 then serve_frame(); return end
-  if r(V.playflag) == 0 then
-    if M.over then return end             -- winner screen: nothing moves
-    if goal_tick >= GOAL_TICKS then       -- the slide is done: score and re-serve
-      goal_tick = 0
-      settle_goal()
-      return
+  if M.waiting then
+    if confirm then
+      M.waiting = false
+      begin_serve()
     end
-    goball()
-    goal_tick = goal_tick + 1
     return
   end
+  if r(V.playflag) == 0 then
+    if goal_tick == 7 then
+      goal_tick = 0
+      settle_goal(confirm)
+    else
+      goball()
+      goal_tick = goal_tick + 1
+    end
+    return
+  end
+
+  keys = keys or {}
   goball()
 
   local p1, p2 = V.p1y, V.p2y
@@ -422,14 +425,52 @@ function M.frame(keys)
 
   -- a goal detected in this pass starts the seven-frame slide immediately,
   -- which is what the calculator's goal loop does before its next ifastcopy
-  if r(V.playflag) == 0 and not M.over then
+  if r(V.playflag) == 0 then
     goball()
     goal_tick = 1
   end
-
-  return directin(keys, 0xBF)                 -- mode / alpha / del row
 end
 
+-- A goal copy includes nine MirageOS interrupts (~76 ms at 118 Hz) and
+-- the LCD transfer. Approximate that interval with eight 90 Hz ticks.
+function M.tick(keys, confirm)
+  if goal_delay > 0 then
+    goal_delay = goal_delay - 1
+    return
+  end
+  M.frame(keys, confirm)
+  if goal_tick > 0 and goal_tick < 7 then goal_delay = 7 end
+end
+
+local runs = {}
+for byte = 1, 255 do
+  local row, x = {}, 0
+  while x < 8 do
+    local start = x
+    while x < 8 and (byte & (0x80 >> x)) ~= 0 do x = x + 1 end
+    if x > start then
+      row[#row + 1] = start
+      row[#row + 1] = x - start
+    else
+      x = x + 1
+    end
+  end
+  runs[byte] = row
+end
+
+function M.draw(span)
+  for y = 0, 63 do
+    local base = PLOT + y * 12
+    for column = 0, 11 do
+      local row = runs[r(base + column)]
+      if row then
+        for i = 1, #row, 2 do span(column * 8 + row[i], y, row[i + 1]) end
+      end
+    end
+  end
+end
+
+function M.score() return r(V.score) end
 function M.ram() return ram end
 
 M.V, M.PLOT = V, PLOT
