@@ -8,6 +8,8 @@
 
 local M = {}
 
+local scored = 0                  -- which side scored the goal being animated
+
 local PLOT = 0x9340            -- plotSScreen, 12 bytes per row, 96x64
 local VARS = 0x9872            -- appBackUpScreen, where the game keeps everything
 local ram = {}
@@ -75,23 +77,23 @@ local function fill(dst, n, v)
   for i = 0, n - 1 do w(dst + i, v) end
 end
 
-function M.clrgrphbuf() fill(PLOT, 768, 0x00) end
+local function clrgrphbuf() fill(PLOT, 768, 0x00) end
 
 -- drawtop has no ret: it runs on into drawbottom, so one call paints both bars.
-function M.drawtop()
+local function drawtop()
   w(PLOT, 0xFF); w(PLOT + 1, 0xFF); fill(PLOT + 1, 107, 0xFF)
   w(PLOT + 660, 0xFF); w(PLOT + 661, 0xFF); fill(PLOT + 661, 107, 0xFF)
 end
 
-function M.drawnet()
+local function drawnet()
   sprite_or(0, 40, SPR.leftgoal)                -- ld DE,40   -> x=0,  y=40
   sprite_or(0x58, 0x28, SPR.rightgoal)          -- ld DE,$5828 -> x=88, y=40
 end
 
 -- Score is one byte that walks down from 5. Each goal punches a 3x3 hole in the
 -- top bar, so the bar doubles as the scoreboard.
-function M.drawscore()
-  M.drawtop()
+local function drawscore()
+  drawtop()
   local score = r(V.score)
   for b = score, 1, -1 do
     local d = (((b - score) & 0xFF) * 5 + 91) & 0xFF
@@ -105,13 +107,13 @@ end
 
 -- MirageOS pixeltest: returns whether the pixel is set. Out-of-range reads, which
 -- the original allows to fall into neighbouring RAM, are treated as clear.
-function M.pixeltest(x, y)
+local function pixeltest(x, y)
   if x < 0 or y < 0 or x > 95 or y > 63 then return false end
   return (r(PLOT + y * 12 + (x >> 3)) & (0x80 >> (x & 7))) ~= 0
 end
 
 local function pixtestforhit(x, y)
-  if not M.pixeltest(x, y) then return end
+  if not pixeltest(x, y) then return end
   w(V.hitx, x); w(V.hity, y); w(V.ballhit, 1)
 end
 
@@ -160,7 +162,7 @@ local function getballpause(a)
   w(V.ballpause, r(SPR.offsets + (a >> 2)))
 end
 
-function M.dispball() sprite_or(r(V.ballx), r(V.bally), SPR.ball) end
+local function dispball() sprite_or(r(V.ballx), r(V.bally), SPR.ball) end
 
 -- A player touch re-seeds the ball's horizontal cadence from xpausetable.
 local function testphit(base)
@@ -187,7 +189,7 @@ local function bounce()
   until b == 0
 end
 
-function M.goball()
+local function goball()
   sprite_and(r(V.ballx), r(V.bally), SPR.ball)
 
   -- vertical cadence: ballpause halves every frame and its low bit gates movement
@@ -287,19 +289,23 @@ function M.goball()
     end
   end
   ::endmoveball::
-  M.dispball()
+  dispball()
 
   if r(V.bally) >= 39 then                    -- goaltest
     local bx = r(V.ballx)
     -- ball in the right net is a point for the left player, so the byte counting
     -- toward 10 goes down; the left net walks it up
-    if bx >= 85 then w(V.playflag, 0); M.scored = -1
-    elseif bx <= 9 then w(V.playflag, 0); M.scored = 1 end
+    if bx >= 85 then w(V.playflag, 0); scored = -1
+    elseif bx < 9 then w(V.playflag, 0); scored = 1 end
   end
 end
 
-function M.restartgoal()
-  M.clrgrphbuf(); M.drawnet()
+-- The serve is painted over three frames, the way restartgoal's ifastcopys do:
+-- the screen clears, then the net, then the kick-off state. serve_step counts
+-- those frames; the fourth is the run loop's own redraw, which changes nothing.
+local serve_step = 0
+
+local function set_kickoff()
   for _, k in ipairs({ "ballxv", "p2yv", "p1yv", "timer1", "timer2",
                        "p1xv", "p2xv", "balljump" }) do
     w(V[k], 0)
@@ -307,16 +313,29 @@ function M.restartgoal()
   w(V.ballyv, 1); w(V.ballpause, 1); w(V.playflag, 1)
   w(V.p1y, 49); w(V.p2y, 49); w(V.ballx, 48); w(V.ballcurx, 48)
   w(V.p1x, 16); w(V.p2x, 72); w(V.bally, 35); w(V.ballcury, 35)
-  M.drawscore()
+  drawscore()
   displayplayer(r(V.p1x), r(V.p1y), SPR.white)
   displayplayer(r(V.p2x), r(V.p2y), SPR.black)
-  M.dispball()
+  dispball()
+end
+
+local function serve_frame()
+  if serve_step == 1 then drawnet()
+  elseif serve_step == 2 then set_kickoff() end
+  serve_step = serve_step + 1
+  if serve_step > 3 then serve_step = 0 end
+end
+
+local function begin_serve()
+  clrgrphbuf()
+  serve_step = 1
 end
 
 function M.start()
   w(V.ballxpause, 0x7F); w(V.score, 5); w(V.pointsscored, 0)
-  M.scored, M.over = 0, false
-  M.restartgoal()
+  scored, M.over = 0, false
+  goal_tick = 0
+  begin_serve()
 end
 
 -- aipause is rotated every frame; the carry is the AI's turn to think, so the
@@ -343,9 +362,36 @@ local function directin(keys, row)
 end
 
 -- One pass of the original's run loop. `keys` holds {row, bit} pairs.
+-- A goal plays out over seven frames, the way the calculator slides the ball
+-- while `goal:` loops, and only then does the score change and the next serve start.
+local GOAL_TICKS = 7
+local goal_tick = 0
+
+local function settle_goal()
+  if scored == 1 then w(V.score, (r(V.score) + 1) & 0xFF)
+  elseif scored == -1 then w(V.score, (r(V.score) - 1) & 0xFF) end
+  w(V.pointsscored, (r(V.pointsscored) + 1) & 0xFF)
+  scored = 0
+  local sc = r(V.score)
+  M.over = (sc == 0 or sc == 10)          -- 0 is a left win, 10 a right win
+  if not M.over then begin_serve() end
+end
+
 function M.frame(keys)
   keys = keys or {}
-  M.goball()
+  if serve_step > 0 then serve_frame(); return end
+  if r(V.playflag) == 0 then
+    if M.over then return end             -- winner screen: nothing moves
+    if goal_tick >= GOAL_TICKS then       -- the slide is done: score and re-serve
+      goal_tick = 0
+      settle_goal()
+      return
+    end
+    goball()
+    goal_tick = goal_tick + 1
+    return
+  end
+  goball()
 
   local p1, p2 = V.p1y, V.p2y
   eraseplayer(r(V.p1x), r(V.p1y), SPR.white)
@@ -367,21 +413,14 @@ function M.frame(keys)
   end
   displayplayer(r(V.p2x), r(V.p2y), SPR.black)
 
-  return directin(keys, 0xBF)                 -- mode / alpha / del row
-end
+  -- a goal detected in this pass starts the seven-frame slide immediately,
+  -- which is what the calculator's goal loop does before its next ifastcopy
+  if r(V.playflag) == 0 and not M.over then
+    goball()
+    goal_tick = 1
+  end
 
--- The original holds for a beat, redraws seven times, then scores. Without a
--- frame clock we just run the ball, then resettle.
-function M.resolve_goal()
-  for _ = 1, 7 do M.goball() end
-  if M.scored == 1 then w(V.score, (r(V.score) + 1) & 0xFF)
-  elseif M.scored == -1 then w(V.score, (r(V.score) - 1) & 0xFF) end
-  w(V.pointsscored, (r(V.pointsscored) + 1) & 0xFF)
-  M.scored = 0
-  -- 0 is a left win, 10 a right win; the original shows the winner and stops
-  local sc = r(V.score)
-  M.over = (sc == 0 or sc == 10)
-  if not M.over then M.restartgoal() end
+  return directin(keys, 0xBF)                 -- mode / alpha / del row
 end
 
 function M.ram() return ram end

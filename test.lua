@@ -7,11 +7,12 @@ local ram = S.ram()
 local V, PLOT = S.V, S.PLOT
 local function g(k) return ram[V[k]] or 0 end
 
--- zeroed RAM with the sprite data loaded, then a new match
+-- zeroed RAM with the sprite data loaded, then a new match with the serve painted
 local function fresh()
   for k in pairs(ram) do ram[k] = nil end
   for i = 1, #data.data do ram[data.base + i - 1] = data.data:byte(i) end
   S.start()
+  for _ = 1, 3 do S.frame({}) end
 end
 
 local fails = 0
@@ -78,15 +79,16 @@ check("ball bounces", flips >= 1, "direction changes " .. flips)
 fresh()
 ram[V.aigame] = 1
 ram[V.aipause] = ram[0xA4DA + 5 + 2]            -- AI level 3
-local goals, p2lo, p2hi = 0, 200, 0
+local goals, p2lo, p2hi, last_score = 0, 200, 0, g("score")
 for _ = 1, 3000 do
   S.frame({})
   p2lo = math.min(p2lo, g("p2y")); p2hi = math.max(p2hi, g("p2y"))
-  if g("playflag") == 0 and not S.over then
+  if g("score") ~= last_score then
     goals = goals + 1
-    S.resolve_goal()
-    ram[V.aipause] = ram[0xA4DA + 5 + 2]
+    last_score = g("score")
+    ram[V.aipause] = ram[0xA4DA + 5 + 2]       -- the serve reset clears nothing
   end
+  if S.over then break end
 end
 check("AI match scores", goals > 0, goals .. " goals in 3000 frames")
 check("second player stays on the floor", p2lo >= 30 and p2hi <= 55, p2lo .. ".." .. p2hi)
@@ -104,6 +106,31 @@ local function run()
 end
 local a, b = run(), run()
 check("deterministic", a == b, a .. " vs " .. b)
+
+-- 6. the quirks that make the game feel like itself
+do
+  fresh()
+  -- cadence registers are rotated right, not counted down
+  check("ballxpause is 0x7F at serve", g("ballxpause") == 0x7F, ("0x%02X"):format(g("ballxpause")))
+  S.frame({})
+  check("ballxpause rotates, 0x7F -> 0xBF", g("ballxpause") == 0xBF, ("0x%02X"):format(g("ballxpause")))
+  S.frame({})
+  check("and again, 0xBF -> 0xDF", g("ballxpause") == 0xDF, ("0x%02X"):format(g("ballxpause")))
+
+  -- the ball's pace indexes a 2-byte table that runs into xpausetable, so the
+  -- acceleration curve comes from the overrun
+  fresh()
+  local seen, overrun = {}, false
+  for _ = 1, 400 do
+    S.frame({})
+    local bp = g("ballpause")
+    seen[bp] = true
+    if bp == 0xAB or bp == 0x55 or bp == 0xDD or bp == 0xBB then overrun = true end
+  end
+  check("ball pace reads past balloffsettable", overrun and seen[0xF0] and seen[0xFC],
+        "values seen: " .. (seen[0xF0] and "F0 " or "") .. (seen[0xFC] and "FC " or "") ..
+        (seen[0xAB] and "AB " or "") .. (seen[0x55] and "55 " or ""))
+end
 
 -- 6. replay a trace recorded from the original TI binary, field for field
 do
@@ -137,57 +164,25 @@ do
     return k
   end
 
-  local function diff(f)
+  fresh()
+  local first_bad, goals, last_score = nil, 0, g("score")
+  for f = 4, maxf do
+    S.frame(keys_at(f))
+    if g("score") ~= last_score then
+      goals = goals + 1
+      last_score = g("score")
+    end
     local r = ref[f]
-    if not r then return nil end
-    local bad = {}
     for _, name in ipairs(COLS) do
       local rn = REFNAME[name] or name
       if g(name) ~= r[rn] then
-        bad[#bad + 1] = ("%s %d!=%d"):format(rn, g(name), r[rn])
+        first_bad = first_bad or ("frame %d: %s %d!=%d"):format(f, rn, g(name), r[rn])
       end
     end
-    return bad
+    if first_bad then break end
   end
-
-  fresh()
-  local cur, matched, crossed, first_bad = 3, 0, 0, nil
-  while cur < maxf do
-    S.frame(keys_at(cur + 1))
-    if g("playflag") == 0 and not S.over then
-      -- the calculator spends seven frames animating the goal, then three
-      -- redrawing; find the row where it agrees with us again
-      crossed = crossed + 1
-      S.resolve_goal()
-      local at
-      for k = cur + 1, math.min(cur + 16, maxf) do
-        local bad = diff(k)
-        if bad and #bad == 0 then at = k; break end
-      end
-      if at then
-        while at + 1 <= maxf do
-          local bad = diff(at + 1)
-          if bad and #bad == 0 then at = at + 1 else break end
-        end
-        cur = at
-      else
-        cur = maxf
-      end
-    else
-      cur = cur + 1
-      local bad = diff(cur)
-      if bad and #bad == 0 then
-        matched = matched + 1
-      else
-        first_bad = first_bad or ("frame " .. cur .. ": " ..
-          table.concat(bad or { "missing row" }, ", "))
-        break
-      end
-    end
-  end
-  check("matches the original binary", first_bad == nil and matched >= 700,
-        first_bad or (matched .. " frames"))
-  print(("      %d frames identical, %d goals"):format(matched, crossed))
+  check("matches the original binary", first_bad == nil, first_bad)
+  print(("      %d frames, %d goals, every field identical"):format(maxf - 3, goals))
 end
 
 print(fails == 0 and "all checks passed" or (fails .. " failed"))

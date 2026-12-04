@@ -76,7 +76,6 @@ function TIC()
   if btnp(5) then new_match(ram[V.aigame] == 1) end     -- B restarts
 
   S.frame(keys())
-  if ram[V.playflag] == 0 and not S.over then S.resolve_goal() end
 
   cls(PAPER)
   blit()

@@ -44,15 +44,30 @@ local function write_png(path)
 end
 
 BOOT()
-TIC()                                             -- first painted frame
+for _ = 1, 3 do TIC(); T.after_frame() end       -- paint the serve
 check_blit("boot")
+
+-- input mapping: each player drives their own slime, on their own button ids
+do
+  local function hold(id, frames)
+    for _ = 1, frames do T.press(id); TIC(); T.after_frame() end
+    T.release(id)
+  end
+  local p1x, p2x = ram[V.p1x], ram[V.p2x]
+  hold(0, 4); local l1 = ram[V.p1x]; assert(l1 < p1x, "P1 left did not move")
+  hold(1, 6); assert(ram[V.p1x] > l1, "P1 right did not move")
+  hold(8, 4); local l2 = ram[V.p2x]; assert(l2 < p2x, "P2 left did not move")
+  hold(9, 6); assert(ram[V.p2x] > l2, "P2 right did not move")
+  hold(10, 1); assert((ram[V.jump2] or 0) > 0, "P2 up did not jump")
+  say("input: P1 and P2 both map")
+end
 
 local t0 = os.clock()
 for i = 1, 600 do
-  if i == 20 then T.press(1) end                  -- P1 right
-  if i == 90 then T.release(1); T.press(0) end     -- P1 left
-  if i == 40 then T.press(9) end                  -- P2 right
-  if i == 150 then T.release(9); T.press(8) end    -- P2 left
+  if i == 20 then T.press(1) end                  -- P1 steps right
+  if i == 32 then T.release(1) end
+  if i == 25 then T.press(8) end                  -- P2 steps left
+  if i == 37 then T.release(8) end
   TIC()
   T.after_frame()
   if i == 5 then check_blit("frame 5") end
@@ -60,7 +75,6 @@ for i = 1, 600 do
     check_blit("frame 120")
     write_png("../media/tic80.png")               -- mid-rally, players apart
   end
-  if ram[V.playflag] == 0 and not S.over then S.resolve_goal() end
 end
 local dt = os.clock() - t0
 

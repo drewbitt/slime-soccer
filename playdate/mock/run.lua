@@ -60,6 +60,24 @@ write_png("/tmp/playdate_menu.png")
 
 -- start a match
 pd.tap("A")
+for _ = 1, 3 do playdate.update(); pd.after_frame() end   -- paint the serve
+
+-- input mapping: the d-pad drives player one
+do
+  local function hold(name, frames)
+    for _ = 1, frames do pd.press(name); playdate.update(); pd.after_frame() end
+    pd.release(name)
+  end
+  local x0 = ram[V.p1x]
+  hold("left", 4)
+  local xl = ram[V.p1x]
+  assert(xl < x0, "left did not move")
+  hold("right", 6)
+  assert(ram[V.p1x] > xl, "right did not move")
+  hold("up", 1)
+  assert((ram[V.jump1] or 0) > 0, "up did not jump")
+  print("input: d-pad maps to player one")
+end
 local t0 = os.clock()
 local frames = 0
 for i = 1, 600 do
@@ -68,11 +86,9 @@ for i = 1, 600 do
   frames = frames + 1
   if i == 5 then check_blit("play frame 5") end
   if i == 40 then pd.press("right") end
-  if i == 120 then pd.release("right"); pd.press("left") end
-  if i == 200 then pd.release("left"); pd.press("up"); pd.tap("up") end
-  if i == 202 then pd.release("up") end
+  if i == 52 then pd.release("right") end
   if i == 300 then write_png("../media/playdate.png"); check_blit("play frame 300") end
-  if ram[V.playflag] == 0 then break end
+  if S.over then break end
 end
 local dt = os.clock() - t0
 print(("ran %d frames in %.2fs (%.0f fps incl. mock canvas writes)"):format(frames, dt, frames / dt))

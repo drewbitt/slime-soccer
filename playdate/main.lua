@@ -85,6 +85,14 @@ local function start_match()
   state = "play"
 end
 
+-- the menu keeps a painted field behind the text; the core draws it over the
+-- same three frames a real serve takes, so pump them once on entry
+local function enter_menu()
+  state = "menu"
+  S.start()
+  for _ = 1, 3 do S.frame({}) end
+end
+
 local function draw_menu()
   gfx.clear(gfx.kColorWhite)
   gfx.setColor(gfx.kColorBlack)
@@ -92,8 +100,6 @@ local function draw_menu()
   gfx.drawText("TI-83+ original: B. Smith", 96, 62)
   gfx.drawText("AI SPEED  " .. level, 96, 96)
   for i = 1, #HELP do gfx.drawText(HELP[i], 96, 120 + (i - 1) * 18) end
-  -- a still frame of the field so the menu shows the port, not a blank screen
-  S.restartgoal()
   blit()
 end
 
@@ -114,17 +120,16 @@ function playdate.update()
     return
   end
 
-  if playdate.buttonJustPressed(playdate.kButtonB) then state = "menu"; draw_menu(); return end
+  if playdate.buttonJustPressed(playdate.kButtonB) then enter_menu(); draw_menu(); return end
 
   S.frame(p1keys())
-  if ram[V.playflag] == 0 and not S.over then S.resolve_goal() end
 
   gfx.clear(gfx.kColorWhite)
   blit()
   draw_hud()
 
   local score = ram[V.score]
-  if score == 0 or score == 10 then
+  if S.over then
     gfx.setColor(gfx.kColorBlack)
     gfx.fillRect(OX, OY + 120, 288, 40)
     gfx.setColor(gfx.kColorWhite)
@@ -134,4 +139,5 @@ function playdate.update()
 end
 
 set_level(level)
+enter_menu()
 draw_menu()

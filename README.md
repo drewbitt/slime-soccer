@@ -18,7 +18,7 @@ cd tic80 && ./build.sh        # build/cart.lua, plus a .tic if tic80 is on PATH
 
 Each front-end ships a stub of its platform's API, so the screen, input and scaling can be checked without hardware.
 
-`test.lua` also replays 760 frames recorded from the original binary on a Z80 emulator and compares the game state field by field.
+`test.lua` also replays a 760-frame trace recorded from the original binary on a Z80 emulator, and the port matches it frame for frame: same ball, same players, same score, through the goal animation and the serve redraw.
 
 ## Two players
 
