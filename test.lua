@@ -75,22 +75,20 @@ end
 check("ball stays inside the playfield", by_lo >= 9 and by_hi <= 55, by_lo .. ".." .. by_hi)
 check("ball bounces", flips >= 1, "direction changes " .. flips)
 
--- 4. an AI match completes points and keeps both players on the floor
+-- 4. an AI match plays out: points land and a winner appears
 fresh()
 ram[V.aigame] = 1
 ram[V.aipause] = ram[0xA4DA + 5 + 2]            -- AI level 3
-local goals, p2lo, p2hi, last_score = 0, 200, 0, g("score")
-for _ = 1, 3000 do
-  S.frame({})
+local goals, p2lo, p2hi, last = 0, 200, 0, g("score")
+for f = 1, 20000 do
+  -- player one patrols so the ball keeps coming back
+  S.frame({ ((f % 72) < 36) and { 0xFE, 2 } or { 0xFE, 1 } })
   p2lo = math.min(p2lo, g("p2y")); p2hi = math.max(p2hi, g("p2y"))
-  if g("score") ~= last_score then
-    goals = goals + 1
-    last_score = g("score")
-    ram[V.aipause] = ram[0xA4DA + 5 + 2]       -- the serve reset clears nothing
-  end
+  if g("score") ~= last then goals = goals + 1; last = g("score") end
   if S.over then break end
 end
-check("AI match scores", goals > 0, goals .. " goals in 3000 frames")
+check("AI match scores", goals > 0, goals .. " goals")
+check("AI match reaches a winner", S.over, "score " .. g("score"))
 check("second player stays on the floor", p2lo >= 30 and p2hi <= 55, p2lo .. ".." .. p2hi)
 check("score stays in range", g("score") >= 0 and g("score") <= 10, "score " .. g("score"))
 
@@ -106,6 +104,26 @@ local function run()
 end
 local a, b = run(), run()
 check("deterministic", a == b, a .. " vs " .. b)
+
+-- 5b. a ball driven into the ceiling keeps playing
+do
+  fresh()
+  -- hity < 9 sends the ball down with balljump = -2; the reload reads 63 bytes
+  -- past the two-byte balloffsettable and lands on zero, and the original only
+  -- recovers because it rotates the 1 it just loaded into A. Reading the byte
+  -- back instead of the register wedges the ball, which is what this catches.
+  ram[V.bally] = 12; ram[V.ballyv] = 0xFF
+  ram[V.ballpause] = 0x55; ram[V.balljump] = 20
+  local top = 99
+  for _ = 1, 40 do
+    S.frame({})
+    top = math.min(top, g("bally"))
+  end
+  check("the ball reaches the ceiling", top <= 9, "highest y " .. top)
+  check("and comes back down", g("bally") > top, "y " .. g("bally"))
+  check("ballpause never stays stuck at zero", g("ballpause") ~= 0,
+        "ballpause " .. g("ballpause"))
+end
 
 -- 6. the quirks that make the game feel like itself
 do

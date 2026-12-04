@@ -164,14 +164,16 @@ end
 
 local function dispball() sprite_or(r(V.ballx), r(V.bally), SPR.ball) end
 
--- A player touch re-seeds the ball's horizontal cadence from xpausetable.
+-- A player touch re-seeds the ball's horizontal cadence from xpausetable. The
+-- original walks B from 9 down to 0 (it decrements before testing) and reads
+-- xpausetable[B-1], or entry 0 when B is 0.
 local function testphit(base)
   local col = r(V.ballx)
   for d = 0, 1 do
     local c = (col + d * 4) & 0xFF
-    for b = 10, 1, -1 do
+    for b = 9, 0, -1 do
       if ((r(base + 1) + b) & 0xFF) == c then
-        w(V.ballxpause, r(XPAUSE + b - 1))
+        w(V.ballxpause, r(XPAUSE + (b == 0 and 0 or b - 1)))
         return
       end
     end
@@ -194,8 +196,13 @@ local function goball()
 
   -- vertical cadence: ballpause halves every frame and its low bit gates movement
   if r(V.playflag) ~= 0 then
-    if r(V.ballpause) == 0 then w(V.balljump, 1) end
+    -- on a zero the original loads A with 1 and then rotates that same A, so the
+    -- reload is part of the rotate; re-reading the byte instead wedges the ball
     local bp = r(V.ballpause)
+    if bp == 0 then
+      w(V.balljump, 1)
+      bp = 1
+    end
     local carry = bp & 1
     w(V.ballpause, ((bp >> 1) | ((bp & 1) << 7)) & 0xFF)
     if carry == 0 then goto dballx end

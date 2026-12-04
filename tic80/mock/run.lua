@@ -60,6 +60,16 @@ do
   hold(9, 6); assert(ram[V.p2x] > l2, "P2 right did not move")
   hold(10, 1); assert((ram[V.jump2] or 0) > 0, "P2 up did not jump")
   say("input: P1 and P2 both map")
+
+  -- A flips between two players and the AI, B restarts the match
+  T.press(4); TIC(); T.after_frame(); T.release(4)
+  assert(ram[V.aigame] == 1, "A did not switch to the AI")
+  T.press(4); TIC(); T.after_frame(); T.release(4)
+  assert(ram[V.aigame] == 0, "A did not switch back to two players")
+  ram[V.score] = 2
+  T.press(5); TIC(); T.after_frame(); T.release(5)
+  assert(ram[V.score] == 5, "B did not restart the match")
+  say("buttons: A toggles the AI, B restarts")
 end
 
 local t0 = os.clock()
