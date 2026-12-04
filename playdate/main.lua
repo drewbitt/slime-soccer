@@ -117,7 +117,7 @@ function playdate.update()
   if playdate.buttonJustPressed(playdate.kButtonB) then state = "menu"; draw_menu(); return end
 
   S.frame(p1keys())
-  if ram[V.playflag] == 0 then S.resolve_goal() end
+  if ram[V.playflag] == 0 and not S.over then S.resolve_goal() end
 
   gfx.clear(gfx.kColorWhite)
   blit()

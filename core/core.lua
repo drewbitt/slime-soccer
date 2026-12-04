@@ -263,7 +263,8 @@ function M.goball()
         testphit(V.p1y)
         testphit(V.p2y)
       end
-      w(V.ballhit, 0)
+      -- the original never clears ballhit here: it survives into the next frame,
+      -- so the Y phase can act on a stale hit point
     end
   end
   ::endballx::
@@ -290,8 +291,10 @@ function M.goball()
 
   if r(V.bally) >= 39 then                    -- goaltest
     local bx = r(V.ballx)
-    if bx >= 85 then w(V.playflag, 0); M.scored = 1
-    elseif bx <= 9 then w(V.playflag, 0); M.scored = -1 end
+    -- ball in the right net is a point for the left player, so the byte counting
+    -- toward 10 goes down; the left net walks it up
+    if bx >= 85 then w(V.playflag, 0); M.scored = -1
+    elseif bx <= 9 then w(V.playflag, 0); M.scored = 1 end
   end
 end
 
@@ -312,7 +315,7 @@ end
 
 function M.start()
   w(V.ballxpause, 0x7F); w(V.score, 5); w(V.pointsscored, 0)
-  M.scored = 0
+  M.scored, M.over = 0, false
   M.restartgoal()
 end
 
@@ -375,7 +378,10 @@ function M.resolve_goal()
   elseif M.scored == -1 then w(V.score, (r(V.score) - 1) & 0xFF) end
   w(V.pointsscored, (r(V.pointsscored) + 1) & 0xFF)
   M.scored = 0
-  M.restartgoal()
+  -- 0 is a left win, 10 a right win; the original shows the winner and stops
+  local sc = r(V.score)
+  M.over = (sc == 0 or sc == 10)
+  if not M.over then M.restartgoal() end
 end
 
 function M.ram() return ram end

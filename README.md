@@ -17,6 +17,8 @@ cd playdate && ./build.sh     # needs PLAYDATE_SDK_PATH
 
 `playdate/mock/` stands in for the Playdate API, so the front-end runs and checks itself without hardware.
 
+`test.lua` also replays 760 frames recorded from the original binary on a Z80 emulator and compares the game state field by field.
+
 ## Two players
 
 There is no two-player mode here. The original gave player two keys 4, 6 and 8 on the calculator keypad, and a Playdate has one d-pad, so this build is you against the computer.
