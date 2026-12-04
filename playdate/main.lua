@@ -122,7 +122,9 @@ function playdate.update()
 
   if playdate.buttonJustPressed(playdate.kButtonB) then enter_menu(); draw_menu(); return end
 
-  S.frame(p1keys())
+  -- Playdate draws at 30 fps; tick the core twice so both builds play at the
+  -- same speed as the TIC-80 cart, which ticks once per 60 Hz frame
+  for _ = 1, 2 do S.frame(p1keys()) end
 
   gfx.clear(gfx.kColorWhite)
   blit()
