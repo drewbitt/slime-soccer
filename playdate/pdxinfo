@@ -1,0 +1,8 @@
+name=Slime Soccer
+author=drew
+description=TI-83+/84+ Slime Soccer (B. Smith, 2009). AI match.
+bundleID=com.drewbitt.slimesoccer
+version=0.1
+buildNumber=1
+imagePath=
+launchSoundPath=
