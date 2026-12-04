@@ -300,9 +300,9 @@ local function goball()
   end
 end
 
--- The serve is painted over three frames, the way restartgoal's ifastcopys do:
--- the screen clears, then the net, then the kick-off state. serve_step counts
--- those frames; the fourth is the run loop's own redraw, which changes nothing.
+-- The serve is painted over three frames, the way the original's restartgoal
+-- works: the screen clears, then the net, then the kick-off state. The third
+-- step is the run loop's own redraw, which changes nothing.
 local serve_step = 0
 
 local function set_kickoff()
