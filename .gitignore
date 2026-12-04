@@ -2,3 +2,6 @@ playdate/.build/
 SlimeSoccer.pdx/
 *.pdx
 *.pdz
+tic80/build/
+*.ppm
+.local/
